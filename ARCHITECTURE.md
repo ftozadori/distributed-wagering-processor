@@ -43,11 +43,11 @@ COMMIT  (qualquer falha → ROLLBACK de tudo)
 
 ## 2. Camadas (Ports & Adapters)
 
-Camada | Pasta | Depende de |
-
- Domínio | `src/domain` | nada (sem Nest, sem ORM) 
- Aplicação | `src/application` | domínio + **portas** (interfaces) 
- Infraestrutura | `src/infrastructure` | aplicação, Nest, MikroORM, AWS SDK 
+| Camada | Pasta | Depende de |
+|---|---|---|
+| Domínio | `src/domain` | nada (sem Nest, sem ORM) |
+| Aplicação | `src/application` | domínio + **portas** (interfaces) |
+| Infraestrutura | `src/infrastructure` | aplicação, Nest, MikroORM, AWS SDK |
 
 - O domínio segue a regra 6.0: construtor `private` + factories (`create`/`open`/`from`/`enqueue`) e `rehydrate`, que reconstrói estado persistido **sem revalidar transições**.
 - Portas: `WalletStore` (escrita transacional), `WalletQueries` (leitura), `EventBus`, `Clock`, `Metrics`.
@@ -74,12 +74,12 @@ O acesso a dados é **SQL explícito** com parâmetros (`?`), em `postgres-walle
 
 **Money.**
 
- Onde | Representação 
-
- Contrato (HTTP/SQS/eventos) | `{ "amount": "25.00", "currency": "BRL" }`, string com escala fixa de 2 
- Domínio | `Money` imutável sobre `decimal.js` (precisão 40, `ROUND_HALF_EVEN`) 
- Banco | `numeric(20,2)` + coluna `currency char(3)` 
- Leitura | o driver devolve `numeric` como **string**, que vai direto para `Money.from` 
+| Onde | Representação |
+|---|---|
+| Contrato (HTTP/SQS/eventos) | `{ "amount": "25.00", "currency": "BRL" }`, string com escala fixa de 2 |
+| Domínio | `Money` imutável sobre `decimal.js` (precisão 40, `ROUND_HALF_EVEN`) |
+| Banco | `numeric(20,2)` + coluna `currency char(3)` |
+| Leitura | o driver devolve `numeric` como **string**, que vai direto para `Money.from` |
 
 Em nenhum ponto o valor passa por `number`.
 
@@ -133,28 +133,39 @@ O modelo é multi-moeda (a moeda é validada por ISO-4217 e checada em toda oper
 
 ## 6. Schema: garantias no banco
 
- Garantia | Constraint / mecanismo 
-
- Saldo nunca negativo | `CHECK (balance >= 0)` em `wallets`; `CHECK` em `balance_before/after` do ledger 
- Uma carteira por jogador + moeda | `UNIQUE (player_id, currency)` 
- Moeda da operação = moeda da carteira | **FK composta** `(wallet_id, currency) → wallets(id, currency)` em transações e ledger 
- Idempotência | `UNIQUE (idempotency_key)`, `UNIQUE (provider_id, external_transaction_id)` 
- REFUND/ROLLBACK exigem referência | `CHECK (kind NOT IN ('REFUND','ROLLBACK') OR reference_external_transaction_id IS NOT NULL)` 
- Reverter uma vez por tipo | índice único **parcial** `(reference_transaction_id, kind) WHERE status='PROCESSED' AND kind IN ('REFUND','ROLLBACK')` 
- Estado terminal imutável | trigger `BEFORE UPDATE/DELETE` em `wager_transactions` 
- `failure_code` ⇔ REJECTED/FAILED | `CHECK ((status IN ('REJECTED','FAILED')) = (failure_code IS NOT NULL))` 
- Um lançamento por transação | `UNIQUE (transaction_id)` no ledger 
- Lançamento pertence à carteira da transação | FK composta `(transaction_id, wallet_id) → wager_transactions(id, wallet_id)` 
- Aritmética do lançamento | `CHECK (CREDIT: after = before + amount / DEBIT: after = before − amount)` 
- Sem lost update | `UNIQUE (wallet_id, wallet_version)` 
- Ledger append-only | triggers bloqueando `UPDATE`, `DELETE` e `TRUNCATE` 
- Inbox sem duplicata | `PRIMARY KEY (consumer_name, message_id)` 
+| Garantia | Constraint / mecanismo |
+|---|---|
+| Saldo nunca negativo | `CHECK (balance >= 0)` em `wallets`; `CHECK` em `balance_before/after` do ledger |
+| Uma carteira por jogador + moeda | `UNIQUE (player_id, currency)` |
+| Moeda da operação = moeda da carteira | **FK composta** `(wallet_id, currency) → wallets(id, currency)` em transações e ledger |
+| Idempotência | `UNIQUE (idempotency_key)`, `UNIQUE (provider_id, external_transaction_id)` |
+| REFUND/ROLLBACK exigem referência | `CHECK (kind NOT IN ('REFUND','ROLLBACK') OR reference_external_transaction_id IS NOT NULL)` |
+| Reverter uma vez por tipo | índice único **parcial** `(reference_transaction_id, kind) WHERE status='PROCESSED' AND kind IN ('REFUND','ROLLBACK')` |
+| Estado terminal imutável | trigger `BEFORE UPDATE/DELETE` em `wager_transactions` |
+| `failure_code` ⇔ REJECTED/FAILED | `CHECK ((status IN ('REJECTED','FAILED')) = (failure_code IS NOT NULL))` |
+| Um lançamento por transação | `UNIQUE (transaction_id)` no ledger |
+| Lançamento pertence à carteira da transação | FK composta `(transaction_id, wallet_id) → wager_transactions(id, wallet_id)` |
+| Aritmética do lançamento | `CHECK (CREDIT: after = before + amount / DEBIT: after = before − amount)` |
+| Sem lost update | `UNIQUE (wallet_id, wallet_version)` |
+| Ledger append-only | triggers bloqueando `UPDATE`, `DELETE` e `TRUNCATE` |
+| Inbox sem duplicata | `PRIMARY KEY (consumer_name, message_id)` |
 
 Índices de trabalho: `(wallet_id, seq)` no ledger (paginação), parcial `next_attempt_at WHERE status='PENDING_REFERENCE'` (worker), parcial `next_attempt_at WHERE published_at IS NULL` (outbox).
 
 Todas essas garantias são testadas com SQL direto, sem passar pela aplicação (`test/integration/schema.test.ts`).
 
 ---
+
+## 7. Máquina de estados da `WagerTransaction`
+
+```
+PENDING ──────────────┬──► PROCESSED  (terminal)
+   │                  ├──► REJECTED   (terminal)
+   ▼                  └──► FAILED     (terminal)
+PENDING_REFERENCE ────┘
+   │  ▲
+   └──┘  nova tentativa agendada (backoff)
+```
 
 - Toda transação nasce `PENDING` e é decidida dentro da mesma transação SQL em que é criada.
 - Só `REFUND` e `ROLLBACK` podem ir para `PENDING_REFERENCE`.
@@ -163,15 +174,15 @@ Todas essas garantias são testadas com SQL direto, sem passar pela aplicação 
 
 ---
 
-## 7. Regras de negócio e interpretações adotadas
+## 8. Regras de negócio e interpretações adotadas
 
- Operação | Saldo | Ledger | Regra 
-
- BET | débito | 1 DEBIT | saldo insuficiente → `REJECTED / INSUFFICIENT_BALANCE` 
- WIN | crédito | 1 CREDIT | — 
- LOSS | — | nenhum | `PROCESSED` sem mover saldo; publica `WagerTransactionProcessed` 
- REFUND | crédito | 1 CREDIT | só de BET `PROCESSED`, uma vez 
- ROLLBACK | inverso da referência | 1 invertido | de BET (→ CREDIT), WIN (→ DEBIT) ou REFUND (→ DEBIT), uma vez 
+| Operação | Saldo | Ledger | Regra |
+|---|---|---|---|
+| BET | débito | 1 DEBIT | saldo insuficiente → `REJECTED / INSUFFICIENT_BALANCE` |
+| WIN | crédito | 1 CREDIT | — |
+| LOSS | — | nenhum | `PROCESSED` sem mover saldo; publica `WagerTransactionProcessed` |
+| REFUND | crédito | 1 CREDIT | só de BET `PROCESSED`, uma vez |
+| ROLLBACK | inverso da referência | 1 invertido | de BET (→ CREDIT), WIN (→ DEBIT) ou REFUND (→ DEBIT), uma vez |
 
 A referência é resolvida por `(providerId, referenceExternalTransactionId)` e precisa ter o mesmo provider, jogador, carteira, moeda e rodada, além do **mesmo valor** (sem reversão parcial).
 
@@ -185,27 +196,27 @@ A referência é resolvida por `(providerId, referenceExternalTransactionId)` e 
 
 ---
 
-## 8. Taxonomia de `failureCode`
+## 9. Taxonomia de `failureCode`
 
 Agrupada pela **ação que o provedor deve tomar**:
 
- Código | Significado | Ação do provedor 
-
- `INSUFFICIENT_BALANCE` | BET maior que o saldo | Desistir (resultado definitivo) 
- `REVERSAL_INSUFFICIENT_BALANCE` | Reversão deixaria saldo negativo | Investigação operacional 
- `REFERENCE_ALREADY_REVERSED` | Referência já revertida por esse tipo | Desistir 
- `REFERENCE_MISMATCH` | Referência de outro provider/jogador/carteira/moeda/rodada | Corrigir e reenviar com novo `externalTransactionId` 
- `INVALID_REFERENCE_KIND` | Tipo não reversível (REFUND só de BET; ROLLBACK de BET/WIN/REFUND) | Corrigir 
- `REFERENCE_NOT_PROCESSED` | Referência rejeitada/falhou | Desistir 
- `REVERSAL_AMOUNT_MISMATCH` | Valor diferente da referência | Corrigir 
- `REFERENCE_NOT_FOUND` | Referência não chegou dentro do limite | Reenviar a referência e depois a reversão (nova key) 
- `PROCESSING_FAILED` | Reservado para falha permanente de infraestrutura (`FAILED`) | — 
+| Código | Significado | Ação do provedor |
+|---|---|---|
+| `INSUFFICIENT_BALANCE` | BET maior que o saldo | Desistir (resultado definitivo) |
+| `REVERSAL_INSUFFICIENT_BALANCE` | Reversão deixaria saldo negativo | Investigação operacional |
+| `REFERENCE_ALREADY_REVERSED` | Referência já revertida por esse tipo | Desistir |
+| `REFERENCE_MISMATCH` | Referência de outro provider/jogador/carteira/moeda/rodada | Corrigir e reenviar com novo `externalTransactionId` |
+| `INVALID_REFERENCE_KIND` | Tipo não reversível (REFUND só de BET; ROLLBACK de BET/WIN/REFUND) | Corrigir |
+| `REFERENCE_NOT_PROCESSED` | Referência rejeitada/falhou | Desistir |
+| `REVERSAL_AMOUNT_MISMATCH` | Valor diferente da referência | Corrigir |
+| `REFERENCE_NOT_FOUND` | Referência não chegou dentro do limite | Reenviar a referência e depois a reversão (nova key) |
+| `PROCESSING_FAILED` | Reservado para falha permanente de infraestrutura (`FAILED`) | — |
 
 Erros de API (`error.code`): `INVALID_INPUT`, `INVALID_MONEY`, `INVALID_WAGER_TRANSACTION`, `CURRENCY_MISMATCH`, `WALLET_PLAYER_MISMATCH` (400); `WALLET_NOT_FOUND`, `TRANSACTION_NOT_FOUND` (404); `WALLET_ALREADY_EXISTS`, `IDEMPOTENCY_CONFLICT` (409); `TRANSIENT_INFRASTRUCTURE_ERROR` (503); `INTERNAL_ERROR` (500).
 
 ---
 
-## 9. Referências fora de ordem (`PENDING_REFERENCE`)
+## 10. Referências fora de ordem (`PENDING_REFERENCE`)
 
 - A reversão sem referência é gravada como `PENDING_REFERENCE` (HTTP **202**) e publica `WagerTransactionPendingReference`.
 - O worker agendado (`PendingReferenceWorker`, a cada 1s) busca as pendentes vencidas e reprocessa com **as mesmas regras** (`settle`), travando carteira → transação.
@@ -215,17 +226,17 @@ Erros de API (`error.code`): `INVALID_INPUT`, `INVALID_MONEY`, `INVALID_WAGER_TR
 
 ---
 
-## 10. Consumer SQS
+## 11. Consumer SQS
 
 `WagerQueueConsumer` com long polling (`WaitTimeSeconds` 10, lotes de 10).
 
- Resultado | Ação 
-
- `PROCESSED` / `REJECTED` / `PENDING_REFERENCE` / replay | **ack** (o resultado já está gravado) 
- `IDEMPOTENCY_CONFLICT` | ack (terminal de negócio, logado e contabilizado) 
- Mensagem malformada ou payload inválido | **DLQ imediata**, com `failureReason` nos atributos 
- Transitório (conexão, deadlock, etc.) ou erro inesperado | **retry com backoff** via `ChangeMessageVisibility` (2s, 4s, 8s... até 300s) 
- `ApproximateReceiveCount ≥ 5` | DLQ 
+| Resultado | Ação |
+|---|---|
+| `PROCESSED` / `REJECTED` / `PENDING_REFERENCE` / replay | **ack** (o resultado já está gravado) |
+| `IDEMPOTENCY_CONFLICT` | ack (terminal de negócio, logado e contabilizado) |
+| Mensagem malformada ou payload inválido | **DLQ imediata**, com `failureReason` nos atributos |
+| Transitório (conexão, deadlock, etc.) ou erro inesperado | **retry com backoff** via `ChangeMessageVisibility` (2s, 4s, 8s... até 300s) |
+| `ApproximateReceiveCount ≥ 5` | DLQ |
 
 - **Ack somente após o commit:** `DeleteMessage` acontece depois que o caso de uso retorna. Se o processo morrer entre o commit e o ack, a mensagem volta e a inbox devolve o resultado original.
 - **Limite antes da DLQ:** 5 tentativas no código **e** `maxReceiveCount: 5` na redrive policy da fila (duas proteções).
@@ -235,7 +246,7 @@ Erros de API (`error.code`): `INVALID_INPUT`, `INVALID_MONEY`, `INVALID_WAGER_TR
 
 ---
 
-## 11. Transactional Outbox
+## 12. Transactional Outbox
 
 - Os eventos são gravados em `outbox_messages` **na mesma transação** do efeito financeiro: impossível publicar algo que não foi confirmado, ou confirmar algo sem evento.
 - **Publisher** (`OutboxPublisher`, a cada 500ms, lotes de 50):
@@ -252,18 +263,18 @@ Erros de API (`error.code`): `INVALID_INPUT`, `INVALID_MONEY`, `INVALID_WAGER_TR
 
 **Eventos** (classe abstrata `IntegrationEvent<T>`, uma subclasse por evento, `eventType` e `version` no tipo):
 
- Evento | Quando 
-
- `WagerTransactionProcessed` | qualquer transação aplicada, inclusive LOSS e OPENING 
- `WagerTransactionRejected` | rejeição por regra de negócio (inclusive `REFERENCE_NOT_FOUND`) 
- `WalletBalanceChanged` | somente quando o saldo muda (1 por lançamento) 
- `WagerTransactionPendingReference` | primeira vez que a referência está ausente 
+| Evento | Quando |
+|---|---|
+| `WagerTransactionProcessed` | qualquer transação aplicada, inclusive LOSS e OPENING |
+| `WagerTransactionRejected` | rejeição por regra de negócio (inclusive `REFERENCE_NOT_FOUND`) |
+| `WalletBalanceChanged` | somente quando o saldo muda (1 por lançamento) |
+| `WagerTransactionPendingReference` | primeira vez que a referência está ausente |
 
 O envelope tem `eventId, eventType, aggregateId (walletId), correlationId, causationId, occurredAt (ISO-8601), version, data`. Dinheiro vai sempre como `MoneyProps` (string).
 
 ---
 
-## 12. API HTTP
+## 13. API HTTP
 
 O mapa de status é **único** (`http-error.filter.ts`, um `@Catch()` global) e foi feito para o provedor decidir sem ler mensagem: `400` corrigir, `409` conflito, `422` rejeição definitiva de negócio, `202` pendente, `503` reenviar o mesmo payload (com `Retry-After`). Veja a tabela completa no README.
 
@@ -273,7 +284,7 @@ O mapa de status é **único** (`http-error.filter.ts`, um `@Catch()` global) e 
 
 ---
 
-## 13. Autenticação (não implementada: decisão consciente)
+## 14. Autenticação (não implementada: decisão consciente)
 
 A seção 2 do desafio a deixa fora da pontuação. O tempo foi para correção financeira, concorrência e idempotência.
 
@@ -291,7 +302,7 @@ Nenhum controller ou caso de uso muda.
 
 ---
 
-## 14. Observabilidade
+## 15. Observabilidade
 
 **Logs estruturados (JSON, uma linha por evento)** via `JsonLogger`:
 - acesso HTTP: `method, path, status, durationMs, correlationId, walletId, providerId, transactionId, outcome, failureCode`;
@@ -304,39 +315,39 @@ O `correlationId` vem do header `X-Correlation-Id` (ou é gerado), é devolvido 
 
 **Métricas Prometheus** (`GET /metrics`):
 
- Exigência | Métrica 
-
- Transações por status | `wager_transactions_total{source,kind,status,replay}` 
- Duplicatas detectadas | `wager_duplicates_detected_total{kind=idempotent_replay\|inbox_redelivery\|idempotency_conflict}` 
- Retries | `sqs_messages_total{outcome="retry_scheduled"}`, `outbox_publish_total{result="failed"}`, `pending_reference_retries_total`, `wager_concurrency_retries_total` 
- Mensagens em DLQ | `sqs_messages_total{outcome="dead_lettered",reason}` 
- Conflitos de lock | `wallet_lock_contention_total` (espera > 10ms) e histograma `wallet_lock_wait_seconds` 
- Outbox lag | `outbox_lag_seconds`, `outbox_pending_messages` 
- Latência de processamento | `wager_processing_duration_seconds{source,status}` 
- Extra | `wager_pending_references`, `reconciliation_divergences_total`, métricas padrão do processo 
+| Exigência | Métrica |
+|---|---|
+| Transações por status | `wager_transactions_total{source,kind,status,replay}` |
+| Duplicatas detectadas | `wager_duplicates_detected_total{kind=idempotent_replay\|inbox_redelivery\|idempotency_conflict}` |
+| Retries | `sqs_messages_total{outcome="retry_scheduled"}`, `outbox_publish_total{result="failed"}`, `pending_reference_retries_total`, `wager_concurrency_retries_total` |
+| Mensagens em DLQ | `sqs_messages_total{outcome="dead_lettered",reason}` |
+| Conflitos de lock | `wallet_lock_contention_total` (espera > 10ms) e histograma `wallet_lock_wait_seconds` |
+| Outbox lag | `outbox_lag_seconds`, `outbox_pending_messages` |
+| Latência de processamento | `wager_processing_duration_seconds{source,status}` |
+| Extra | `wager_pending_references`, `reconciliation_divergences_total`, métricas padrão do processo |
 
 *Nota sobre "conflitos de lock":* com lock pessimista não há conflito com falha; há **espera**. Medimos o tempo de espera pelo `FOR UPDATE` e contamos as aquisições que esperaram outra transação.
 
 ---
 
-## 15. Estratégia de testes
+## 16. Estratégia de testes
 
 Nenhum teste substitui PostgreSQL ou SQS por mock. Os testes de integração usam um banco real (`wallet_test`, recriado com as **migrations reais**) e filas reais com nome aleatório.
 
- Exigência (seção 13) | Arquivo
-
- Money, Wallet, regras, moeda, payload divergente | `test/unit/*` 
- Migrations e constraints | `test/integration/schema.test.ts` 
- Atomicidade wallet/ledger/inbox/outbox | `process-wager.test.ts` (falha injetada na outbox desfaz tudo) 
- Inbox e redelivery; retry e DLQ | `sqs-consumer.test.ts` 
- Publishers concorrentes / dois publishers | `workers.test.ts` 
- Recuperação após reinício | `multi-instance.test.ts` (consumer morto com **SIGKILL**) 
- Mesma aposta 50× → um débito | `wallet-concurrency.test.ts` 
- Cenário da seção 8; carteiras em paralelo | `wallet-concurrency.test.ts` 
- **≥ 3 processos** | `multi-instance.test.ts` (3 processos Bun separados, pools separados) 
- Worker morto depois do commit e antes do ack | `sqs-consumer.test.ts` 
- REFUND/ROLLBACK antes da referência | `process-wager.test.ts`, `workers.test.ts` 
- API HTTP e status | `test/e2e/http-api.test.ts` 
+| Exigência (seção 13) | Arquivo |
+|---|---|
+| Money, Wallet, regras, moeda, payload divergente | `test/unit/*` |
+| Migrations e constraints | `test/integration/schema.test.ts` |
+| Atomicidade wallet/ledger/inbox/outbox | `process-wager.test.ts` (falha injetada na outbox desfaz tudo) |
+| Inbox e redelivery; retry e DLQ | `sqs-consumer.test.ts` |
+| Publishers concorrentes / dois publishers | `workers.test.ts` |
+| Recuperação após reinício | `multi-instance.test.ts` (consumer morto com **SIGKILL**) |
+| Mesma aposta 50× → um débito | `wallet-concurrency.test.ts` |
+| Cenário da seção 8; carteiras em paralelo | `wallet-concurrency.test.ts` |
+| **≥ 3 processos** | `multi-instance.test.ts` (3 processos Bun separados, pools separados) |
+| Worker morto depois do commit e antes do ack | `sqs-consumer.test.ts` |
+| REFUND/ROLLBACK antes da referência | `process-wager.test.ts`, `workers.test.ts` |
+| API HTTP e status | `test/e2e/http-api.test.ts` |
 
 A invariante final **`wallet.balance == saldo reconstruído pelo ledger`** é verificada (`ledgerSnapshot`) ao fim dos cenários de integração e concorrência.
 
@@ -344,7 +355,7 @@ A invariante final **`wallet.balance == saldo reconstruído pelo ledger`** é ve
 
 ---
 
-## 16. Limitações conhecidas e trade-offs
+## 17. Limitações conhecidas e trade-offs
 
 1. **Status `FAILED` não é atribuído no fluxo síncrono.** Uma falha permanente de infraestrutura faz rollback da transação inteira, então não sobra linha para marcar. O registro auditável fica na **DLQ** (corpo original + motivo). Um job de "reconciliação da DLQ" que grava `FAILED` seria o próximo passo.
 2. **Ordem de eventos entre publishers.** Com `SKIP LOCKED`, dois publishers podem publicar eventos da mesma carteira fora da ordem de criação. Consumidores devem usar `walletVersion` (presente em `WalletBalanceChanged`) para ordenar.
@@ -359,7 +370,7 @@ A invariante final **`wallet.balance == saldo reconstruído pelo ledger`** é ve
 
 ---
 
-## 17. Teste de carga (`bun run test:load`)
+## 18. Teste de carga (`bun run test:load`)
 
 **Metodologia.** O script (`scripts/load-test.ts`) chama o caso de uso diretamente (sem HTTP, para medir o núcleo transacional), contra PostgreSQL e SQS reais, com o publisher da outbox ativo durante toda a execução:
 
@@ -375,17 +386,17 @@ Ao final, o script espera a outbox esvaziar (até 30s) e confere a consistência
 
 **Resultados (15s, concorrência 32):**
 
- Métrica | 20% na carteira quente | Sem carteira quente 
-
- Requisições | 6.013 | 5.969 
- Throughput | ~398 req/s | ~397 req/s 
- Latência p50 / p95 / p99 | 17 / 471 / 835 ms | 74 / 144 / 186 ms 
- Taxa de erro | 0% | 0% 
- Replays idempotentes | 292 | 326 
- Aquisições de lock com espera (> 10ms) | 1.209 | 1.503 
- Retries por corrida de inserção | 0 | 0 
- **Carteiras divergentes (saldo ≠ ledger)** | **0** | **0** 
- Publicação da outbox | ~35 eventos/s (não acompanhou) | ~35 eventos/s (não acompanhou) 
+| Métrica | 20% na carteira quente | Sem carteira quente |
+|---|---|---|
+| Requisições | 6.013 | 5.969 |
+| Throughput | ~398 req/s | ~397 req/s |
+| Latência p50 / p95 / p99 | 17 / 471 / 835 ms | 74 / 144 / 186 ms |
+| Taxa de erro | 0% | 0% |
+| Replays idempotentes | 292 | 326 |
+| Aquisições de lock com espera (> 10ms) | 1.209 | 1.503 |
+| Retries por corrida de inserção | 0 | 0 |
+| **Carteiras divergentes (saldo ≠ ledger)** | **0** | **0** |
+| Publicação da outbox | ~35 eventos/s (não acompanhou) | ~35 eventos/s (não acompanhou) |
 
 **Análise.**
 1. **Correção sob carga:** zero erros, zero divergências e todas as duplicatas viraram replay. A invariante principal se manteve.
