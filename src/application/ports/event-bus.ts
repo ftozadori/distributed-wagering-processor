@@ -1,5 +1,9 @@
 import type { OutboxMessage } from '../../domain/outbox-message';
 
+export interface PublishResult {
+  failedIds: ReadonlySet<string>;
+}
+
 export interface EventBus {
-  publish(message: OutboxMessage): Promise<void>;
+  publish(messages: OutboxMessage[]): Promise<PublishResult>;
 }

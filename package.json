@@ -13,7 +13,8 @@
     "migration:up": "bun run src/infrastructure/persistence/migrate.ts up",
     "migration:down": "bun run src/infrastructure/persistence/migrate.ts down",
     "test:e2e": "bun test test/e2e --timeout 30000",
-    "sqs:create-queues": "bun run scripts/create-queues.ts"
+    "sqs:create-queues": "bun run scripts/create-queues.ts",
+    "test:load": "bun run scripts/load-test.ts"
   },
   "devDependencies": {
     "@mikro-orm/cli": "^6.6",
@@ -35,6 +36,7 @@
     "@nestjs/core": "^11",
     "@nestjs/platform-express": "^11",
     "decimal.js": "^10.6.0",
+    "prom-client": "^15.1.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
   }

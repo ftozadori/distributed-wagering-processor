@@ -22,6 +22,7 @@ import {
 } from './errors';
 import { payloadHash } from './payload-hash';
 import { systemClock, type Clock } from './ports/clock';
+import { noopMetrics, type Metrics } from './ports/metrics';
 import type { WalletStore, WalletStoreScope } from './ports/wallet-store';
 import { requireText, requireUuid } from './validation';
 import type { ProcessingContext, SubmitWagerCommand, WagerResult } from './wager-command';
@@ -47,16 +48,28 @@ export class ProcessWagerTransaction {
   constructor(
     private readonly store: WalletStore,
     private readonly clock: Clock = systemClock,
+    private readonly metrics: Metrics = noopMetrics,
   ) {}
 
   async execute(command: SubmitWagerCommand, ctx: ProcessingContext): Promise<WagerResult> {
     const parsed = this.parse(command);
+    const startedAt = performance.now();
+    const source = ctx.inbox ? 'sqs' : 'http';
 
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.store.transaction((scope) => this.process(scope, parsed, ctx));
+        const result = await this.store.transaction((scope) => this.process(scope, parsed, ctx));
+        this.metrics.wagerProcessed(
+          { source, kind: parsed.kind, status: result.status, replay: result.idempotentReplay },
+          (performance.now() - startedAt) / 1000,
+        );
+        return result;
       } catch (error) {
-        if (error instanceof DuplicateTransactionError && attempt < MAX_DUPLICATE_RETRIES) continue;
+        if (error instanceof IdempotencyConflictError) this.metrics.duplicateDetected('idempotency_conflict');
+        if (error instanceof DuplicateTransactionError && attempt < MAX_DUPLICATE_RETRIES) {
+          this.metrics.concurrencyRetry();
+          continue;
+        }
         throw error;
       }
     }
@@ -141,6 +154,7 @@ export class ProcessWagerTransaction {
       inbox = InboxMessage.receive({ ...ctx.inbox, payloadHash: hash, now });
       const isNew = await scope.insertInboxIfAbsent(inbox);
       if (!isNew) {
+        this.metrics.duplicateDetected('inbox_redelivery');
         const wallet = await scope.lockWallet(command.walletId);
         const original = await scope.findTransactionByIdempotencyKey(command.idempotencyKey);
         if (!wallet || !original) {
@@ -150,7 +164,9 @@ export class ProcessWagerTransaction {
       }
     }
 
+    const lockStartedAt = performance.now();
     const wallet = await scope.lockWallet(command.walletId);
+    this.metrics.walletLockWait((performance.now() - lockStartedAt) / 1000);
     if (!wallet) throw new WalletNotFoundError(command.walletId);
 
     const existing =
@@ -160,6 +176,7 @@ export class ProcessWagerTransaction {
       if (existing.idempotencyKey !== command.idempotencyKey || !existing.matchesPayload(hash)) {
         throw new IdempotencyConflictError(command.idempotencyKey);
       }
+      this.metrics.duplicateDetected('idempotent_replay');
       if (inbox) await this.finishInbox(scope, inbox, now);
       return this.toResult(existing, wallet, true);
     }

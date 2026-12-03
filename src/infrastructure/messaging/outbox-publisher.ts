@@ -2,6 +2,7 @@ import type { EntityManager, MikroORM } from '@mikro-orm/postgresql';
 import type { Clock } from '../../application/ports/clock';
 import { systemClock } from '../../application/ports/clock';
 import type { EventBus } from '../../application/ports/event-bus';
+import { noopMetrics, type Metrics } from '../../application/ports/metrics';
 import { OutboxMessage } from '../../domain/outbox-message';
 import { toDate, type DbTimestamp } from '../persistence/row-mappers';
 import { PollingWorker } from '../polling-worker';
@@ -48,6 +49,7 @@ export class OutboxPublisher extends PollingWorker {
     private readonly bus: EventBus,
     private readonly options: OutboxPublisherOptions,
     private readonly clock: Clock = systemClock,
+    private readonly metrics: Metrics = noopMetrics,
   ) {
     super(options.pollIntervalMs);
   }
@@ -69,33 +71,49 @@ export class OutboxPublisher extends PollingWorker {
         [now, this.options.batchSize],
       )) as OutboxRow[];
 
+      const messages = rows.map(toOutboxMessage);
       const result: OutboxPublishResult = { published: 0, failed: 0 };
-      for (const message of rows.map(toOutboxMessage)) {
-        try {
-          await this.bus.publish(message);
-          message.markPublished(this.clock.now());
-          result.published += 1;
-        } catch (error) {
-          message.scheduleRetry(this.clock.now());
+      if (messages.length === 0) return result;
+
+      const { failedIds } = await this.bus.publish(messages);
+      const at = this.clock.now();
+      for (const message of messages) {
+        if (failedIds.has(message.id)) {
+          message.scheduleRetry(at);
           result.failed += 1;
+          this.metrics.outboxPublish('failed');
           this.logger.warn({
             msg: 'outbox_publish_failed',
             eventId: message.id,
             eventType: message.eventType,
             attempts: message.attempts,
-            error: (error as Error).message,
           });
+        } else {
+          message.markPublished(at);
+          result.published += 1;
+          this.metrics.outboxPublish('published');
         }
-        await this.save(em, message);
       }
+      await this.saveAll(em, messages);
       return result;
     });
   }
 
-  private async save(em: EntityManager, message: OutboxMessage): Promise<void> {
-    await em.execute(
-      `UPDATE outbox_messages SET attempts = ?, next_attempt_at = ?, published_at = ? WHERE id = ?`,
-      [message.attempts, message.nextAttemptAt ?? this.clock.now(), message.publishedAt ?? null, message.id],
-    );
+  private async saveAll(em: EntityManager, messages: OutboxMessage[]): Promise<void> {
+    const published = messages.filter((m) => m.publishedAt);
+    const retried = messages.filter((m) => !m.publishedAt);
+    if (published.length > 0) {
+      await em.execute(`UPDATE outbox_messages SET published_at = ? WHERE id IN (?)`, [
+        published[0]!.publishedAt,
+        published.map((m) => m.id),
+      ]);
+    }
+    for (const message of retried) {
+      await em.execute(`UPDATE outbox_messages SET attempts = ?, next_attempt_at = ? WHERE id = ?`, [
+        message.attempts,
+        message.nextAttemptAt,
+        message.id,
+      ]);
+    }
   }
 }

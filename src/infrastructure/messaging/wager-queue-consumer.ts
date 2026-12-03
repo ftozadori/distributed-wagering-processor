@@ -7,6 +7,7 @@ import {
   type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { Logger } from '@nestjs/common';
+import { noopMetrics, type Metrics } from '../../application/ports/metrics';
 import type { ProcessWagerTransaction } from '../../application/process-wager-transaction';
 import { DomainError } from '../../domain/domain-error';
 import type { BackgroundWorker } from '../background-workers';
@@ -50,6 +51,7 @@ export class WagerQueueConsumer implements BackgroundWorker {
     private readonly sqs: SQSClient,
     private readonly processWager: ProcessWagerTransaction,
     private readonly options: WagerQueueConsumerOptions,
+    private readonly metrics: Metrics = noopMetrics,
   ) {}
 
   start(): void {
@@ -124,13 +126,20 @@ export class WagerQueueConsumer implements BackgroundWorker {
       return this.deadLetter(message, 'MALFORMED_MESSAGE', (error as Error).message);
     }
 
-    const logCtx = { messageId: parsed.messageId, correlationId: parsed.correlationId, receiveCount };
+    const logCtx = {
+      messageId: parsed.messageId,
+      correlationId: parsed.correlationId,
+      walletId: parsed.command.walletId,
+      providerId: parsed.command.providerId,
+      receiveCount,
+    };
     try {
       const result = await this.processWager.execute(parsed.command, {
         correlationId: parsed.correlationId,
         inbox: { consumerName: this.options.consumerName, messageId: parsed.messageId },
       });
       await this.ack(message);
+      this.metrics.sqsMessage('acked');
       this.logger.log({
         msg: 'message_processed',
         ...logCtx,
@@ -142,6 +151,7 @@ export class WagerQueueConsumer implements BackgroundWorker {
     } catch (error) {
       if (error instanceof DomainError && TERMINAL_BUSINESS_CODES.has(error.code)) {
         await this.ack(message);
+        this.metrics.sqsMessage('acked', error.code);
         this.logger.warn({ msg: 'message_business_terminal', ...logCtx, code: error.code });
         return 'acked';
       }
@@ -170,6 +180,7 @@ export class WagerQueueConsumer implements BackgroundWorker {
         VisibilityTimeout: delay,
       }),
     );
+    this.metrics.sqsMessage('retry_scheduled', reason);
     this.logger.warn({ msg: 'message_retry_scheduled', sqsMessageId: message.MessageId, receiveCount, delay, reason });
     return 'retry_scheduled';
   }
@@ -188,6 +199,7 @@ export class WagerQueueConsumer implements BackgroundWorker {
       }),
     );
     await this.ack(message);
+    this.metrics.sqsMessage('dead_lettered', reason);
     this.logger.error({ msg: 'message_dead_lettered', sqsMessageId: message.MessageId, reason, detail });
     return 'dead_lettered';
   }
@@ -200,6 +212,7 @@ export class WagerQueueConsumer implements BackgroundWorker {
         VisibilityTimeout: 0,
       }),
     );
+    this.metrics.sqsMessage('returned');
     return 'returned';
   }
 }

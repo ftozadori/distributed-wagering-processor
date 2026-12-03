@@ -176,4 +176,21 @@ describe('API HTTP', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('x-correlation-id')).toBe('meu-id-123');
   });
+
+  test('GET /metrics expõe as métricas no formato Prometheus, sem autenticação', async () => {
+    const wallet = await newWallet('10.00');
+    await submit(wager(wallet, { money: brl('1.00') }));
+    const res = await fetch(`${base}/metrics`);
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    for (const metric of [
+      'wager_transactions_total',
+      'wager_processing_duration_seconds',
+      'wallet_lock_wait_seconds',
+      'outbox_lag_seconds',
+      'outbox_pending_messages',
+    ]) {
+      expect(text).toContain(metric);
+    }
+  });
 });

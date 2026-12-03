@@ -1,4 +1,5 @@
 import type { Clock } from '../application/ports/clock';
+import { noopMetrics, type Metrics } from '../application/ports/metrics';
 import { systemClock } from '../application/ports/clock';
 import type { WalletQueries } from '../application/ports/wallet-queries';
 import type { ProcessWagerTransaction } from '../application/process-wager-transaction';
@@ -17,6 +18,7 @@ export class PendingReferenceWorker extends PollingWorker {
     private readonly processWager: ProcessWagerTransaction,
     private readonly options: PendingReferenceWorkerOptions,
     private readonly clock: Clock = systemClock,
+    private readonly metrics: Metrics = noopMetrics,
   ) {
     super(options.pollIntervalMs);
   }
@@ -34,6 +36,7 @@ export class PendingReferenceWorker extends PollingWorker {
         const status = await this.processWager.retryPendingReference(id, `pending-reference:${id}`);
         if (status) {
           outcomes.push(status);
+          this.metrics.pendingReferenceRetry(status);
           this.logger.log({ msg: 'pending_reference_retried', transactionId: id, status });
         }
       } catch (error) {

@@ -87,7 +87,8 @@ describe('Outbox publisher', () => {
     let fail = true;
     const realBus = new SqsEventBus(sqs, queueUrl);
     const flakyBus: EventBus = {
-      publish: (message) => (fail ? Promise.reject(new Error('SQS fora do ar')) : realBus.publish(message)),
+      publish: (messages) =>
+        fail ? Promise.resolve({ failedIds: new Set(messages.map((m) => m.id)) }) : realBus.publish(messages),
     };
     const publisher = new OutboxPublisher(orm, flakyBus, options, clock);
 
@@ -144,7 +145,7 @@ describe('Outbox publisher', () => {
         const rows = (await em.execute(
           'SELECT * FROM outbox_messages WHERE published_at IS NULL FOR UPDATE SKIP LOCKED',
         )) as OutboxRow[];
-        for (const row of rows) await bus.publish(toOutboxMessage(row));
+        await bus.publish(rows.map(toOutboxMessage));
 
         expect(await survivor.publishOnce()).toEqual({ published: 0, failed: 0 });
 

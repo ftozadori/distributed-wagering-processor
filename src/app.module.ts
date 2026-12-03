@@ -1,8 +1,9 @@
 import { Logger, Module, type DynamicModule, type MiddlewareConsumer, type NestModule, type OnApplicationShutdown, Inject } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { MikroORM } from '@mikro-orm/postgresql';
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import { CreateWallet } from './application/create-wallet';
+import { systemClock } from './application/ports/clock';
 import { ProcessWagerTransaction } from './application/process-wager-transaction';
 import type { WalletQueries } from './application/ports/wallet-queries';
 import type { WalletStore } from './application/ports/wallet-store';
@@ -13,6 +14,9 @@ import { ProviderAuthGuard } from './infrastructure/http/auth/provider-auth.guar
 import { CorrelationMiddleware } from './infrastructure/http/correlation.middleware';
 import { HealthController } from './infrastructure/http/health.controller';
 import { HttpErrorFilter } from './infrastructure/http/http-error.filter';
+import { HttpLoggingInterceptor } from './infrastructure/http/http-logging.interceptor';
+import { MetricsController } from './infrastructure/http/metrics.controller';
+import { PrometheusMetrics } from './infrastructure/observability/prometheus-metrics';
 import { WageringController } from './infrastructure/http/wagering.controller';
 import { WalletsController } from './infrastructure/http/wallets.controller';
 import { BackgroundWorkers } from './infrastructure/background-workers';
@@ -42,30 +46,42 @@ export class AppModule implements NestModule, OnApplicationShutdown {
     const reconcileLogger = new Logger('Reconciliation');
     return {
       module: AppModule,
-      controllers: [HealthController, WalletsController, WageringController],
+      controllers: [HealthController, MetricsController, WalletsController, WageringController],
       providers: [
         options.orm
           ? { provide: MikroORM, useValue: options.orm }
           : { provide: MikroORM, useFactory: () => MikroORM.init({ ...mikroOrmConfig, clientUrl: config.databaseUrl }) },
         { provide: SQS_CLIENT, useFactory: createSqsClient },
+        { provide: PrometheusMetrics, useFactory: (orm: MikroORM) => new PrometheusMetrics(orm), inject: [MikroORM] },
         { provide: WALLET_STORE, useFactory: (orm: MikroORM) => new PostgresWalletStore(orm), inject: [MikroORM] },
         { provide: WALLET_QUERIES, useFactory: (orm: MikroORM) => new PostgresWalletQueries(orm), inject: [MikroORM] },
         { provide: CreateWallet, useFactory: (s: WalletStore) => new CreateWallet(s), inject: [WALLET_STORE] },
         {
           provide: ProcessWagerTransaction,
-          useFactory: (s: WalletStore) => new ProcessWagerTransaction(s),
-          inject: [WALLET_STORE],
+          useFactory: (s: WalletStore, metrics: PrometheusMetrics) => new ProcessWagerTransaction(s, systemClock, metrics),
+          inject: [WALLET_STORE, PrometheusMetrics],
         },
         {
           provide: ReconcileWallet,
-          useFactory: (q: WalletQueries) =>
-            new ReconcileWallet(q, (report) => reconcileLogger.warn({ msg: 'reconciliation_divergence', ...report })),
-          inject: [WALLET_QUERIES],
+          useFactory: (q: WalletQueries, metrics: PrometheusMetrics) =>
+            new ReconcileWallet(q, (report) => {
+              metrics.reconciliationDivergence();
+              reconcileLogger.warn({
+                msg: 'reconciliation_divergence',
+                walletId: report.walletId,
+                difference: report.difference,
+                checkedEntries: report.checkedEntries,
+              });
+            }),
+          inject: [WALLET_QUERIES, PrometheusMetrics],
         },
         {
           provide: WagerQueueConsumer,
-          useFactory: (sqs: SQSClient, processWager: ProcessWagerTransaction) =>
-            new WagerQueueConsumer(sqs, processWager, {
+          useFactory: (sqs: SQSClient, processWager: ProcessWagerTransaction, metrics: PrometheusMetrics) =>
+            new WagerQueueConsumer(
+              sqs,
+              processWager,
+              {
               queueUrl: config.queues.wager,
               dlqUrl: config.queues.wagerDlq,
               consumerName: config.consumer.name,
@@ -74,20 +90,22 @@ export class AppModule implements NestModule, OnApplicationShutdown {
               maxAttempts: config.consumer.maxAttempts,
               baseBackoffSeconds: config.consumer.baseBackoffSeconds,
               maxBackoffSeconds: config.consumer.maxBackoffSeconds,
-            }),
-          inject: [SQS_CLIENT, ProcessWagerTransaction],
+              },
+              metrics,
+            ),
+          inject: [SQS_CLIENT, ProcessWagerTransaction, PrometheusMetrics],
         },
         {
           provide: OutboxPublisher,
-          useFactory: (orm: MikroORM, sqs: SQSClient) =>
-            new OutboxPublisher(orm, new SqsEventBus(sqs, config.queues.events), config.outbox),
-          inject: [MikroORM, SQS_CLIENT],
+          useFactory: (orm: MikroORM, sqs: SQSClient, metrics: PrometheusMetrics) =>
+            new OutboxPublisher(orm, new SqsEventBus(sqs, config.queues.events), config.outbox, systemClock, metrics),
+          inject: [MikroORM, SQS_CLIENT, PrometheusMetrics],
         },
         {
           provide: PendingReferenceWorker,
-          useFactory: (queries: WalletQueries, processWager: ProcessWagerTransaction) =>
-            new PendingReferenceWorker(queries, processWager, config.pendingReferences),
-          inject: [WALLET_QUERIES, ProcessWagerTransaction],
+          useFactory: (queries: WalletQueries, processWager: ProcessWagerTransaction, metrics: PrometheusMetrics) =>
+            new PendingReferenceWorker(queries, processWager, config.pendingReferences, systemClock, metrics),
+          inject: [WALLET_QUERIES, ProcessWagerTransaction, PrometheusMetrics],
         },
         {
           provide: BackgroundWorkers,
@@ -98,6 +116,7 @@ export class AppModule implements NestModule, OnApplicationShutdown {
         { provide: PROVIDER_IDENTITY, useClass: NoopProviderIdentity },
         { provide: APP_GUARD, useClass: ProviderAuthGuard },
         { provide: APP_FILTER, useClass: HttpErrorFilter },
+        { provide: APP_INTERCEPTOR, useClass: HttpLoggingInterceptor },
       ],
       exports: [MikroORM, SQS_CLIENT, WALLET_STORE, ProcessWagerTransaction],
     };
