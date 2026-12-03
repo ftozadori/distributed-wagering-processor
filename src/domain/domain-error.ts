@@ -22,3 +22,20 @@ export class CurrencyMismatchError extends DomainError {
     super(`Moedas incompatíveis: esperado ${expected}, received ${received}`);
   }
 }
+
+export class InsufficientBalanceError extends DomainError {
+  readonly code = 'INSUFFICIENT_BALANCE';
+
+  constructor(walletId: string, balance: string, requested: string) {
+    super(`Saldo insuficiente na carteira ${walletId}: saldo ${balance}, solicitado ${requested}`);
+  }
+}
+
+//Precaução de bug (500)
+export class InvalidLedgerEntryError extends DomainError {
+  readonly code = 'INVALID_LEDGER_ENTRY';
+
+  constructor(reason: string) {
+    super(`Lançamento de ledger inválido: ${reason}`);
+  }
+}
