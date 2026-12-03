@@ -115,4 +115,15 @@ export class PostgresWalletQueries implements WalletQueries {
         }
       : undefined;
   }
+
+  async findDuePendingReferences(now: Date, limit: number): Promise<string[]> {
+    const rows = await this.rows<{ id: string }>(
+      `SELECT id FROM wager_transactions
+       WHERE status = 'PENDING_REFERENCE' AND next_attempt_at <= ?
+       ORDER BY next_attempt_at
+       LIMIT ?`,
+      [now, limit],
+    );
+    return rows.map((row) => row.id);
+  }
 }

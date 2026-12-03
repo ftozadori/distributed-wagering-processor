@@ -16,6 +16,14 @@ export const config = {
     baseBackoffSeconds: 2,
     maxBackoffSeconds: 300,
   },
+  outbox: {
+    batchSize: 50,
+    pollIntervalMs: 500,
+  },
+  pendingReferences: {
+    batchSize: 50,
+    pollIntervalMs: 1_000,
+  },
   queues: {
     wager: process.env.SQS_WAGER_QUEUE_URL ?? 'http://localhost:4566/000000000000/wager-transactions.fifo',
     wagerDlq: process.env.SQS_WAGER_DLQ_URL ?? 'http://localhost:4566/000000000000/wager-transactions-dlq.fifo',

@@ -17,7 +17,10 @@ import { WageringController } from './infrastructure/http/wagering.controller';
 import { WalletsController } from './infrastructure/http/wallets.controller';
 import { BackgroundWorkers } from './infrastructure/background-workers';
 import { createSqsClient } from './infrastructure/messaging/sqs-client';
+import { OutboxPublisher } from './infrastructure/messaging/outbox-publisher';
+import { SqsEventBus } from './infrastructure/messaging/sqs-event-bus';
 import { WagerQueueConsumer } from './infrastructure/messaging/wager-queue-consumer';
+import { PendingReferenceWorker } from './infrastructure/pending-reference-worker';
 import mikroOrmConfig from './infrastructure/persistence/mikro-orm.config';
 import { PostgresWalletQueries } from './infrastructure/persistence/postgres-wallet-queries';
 import { PostgresWalletStore } from './infrastructure/persistence/postgres-wallet-store';
@@ -75,10 +78,22 @@ export class AppModule implements NestModule, OnApplicationShutdown {
           inject: [SQS_CLIENT, ProcessWagerTransaction],
         },
         {
+          provide: OutboxPublisher,
+          useFactory: (orm: MikroORM, sqs: SQSClient) =>
+            new OutboxPublisher(orm, new SqsEventBus(sqs, config.queues.events), config.outbox),
+          inject: [MikroORM, SQS_CLIENT],
+        },
+        {
+          provide: PendingReferenceWorker,
+          useFactory: (queries: WalletQueries, processWager: ProcessWagerTransaction) =>
+            new PendingReferenceWorker(queries, processWager, config.pendingReferences),
+          inject: [WALLET_QUERIES, ProcessWagerTransaction],
+        },
+        {
           provide: BackgroundWorkers,
-          useFactory: (consumer: WagerQueueConsumer) =>
-            new BackgroundWorkers([consumer], options.backgroundWorkers ?? config.runBackgroundWorkers),
-          inject: [WagerQueueConsumer],
+          useFactory: (consumer: WagerQueueConsumer, outbox: OutboxPublisher, pending: PendingReferenceWorker) =>
+            new BackgroundWorkers([consumer, outbox, pending], options.backgroundWorkers ?? config.runBackgroundWorkers),
+          inject: [WagerQueueConsumer, OutboxPublisher, PendingReferenceWorker],
         },
         { provide: PROVIDER_IDENTITY, useClass: NoopProviderIdentity },
         { provide: APP_GUARD, useClass: ProviderAuthGuard },

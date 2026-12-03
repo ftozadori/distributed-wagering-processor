@@ -43,7 +43,6 @@ interface ParsedCommand {
   hash: string;
 }
 
-// inbox -> lock da carteira -> idempotência -> regra de negócio -> transação + saldo + ledger + outbox
 export class ProcessWagerTransaction {
   constructor(
     private readonly store: WalletStore,
@@ -71,9 +70,10 @@ export class ProcessWagerTransaction {
       const wallet = await scope.lockWallet(peek.walletId);
       if (!wallet) throw new InvariantViolationError(`carteira ${peek.walletId} não encontrada`);
       const tx = await scope.lockTransaction(transactionId);
-      if (!tx || tx.status !== WagerTransactionStatus.PendingReference) return undefined;
-
       const now = this.clock.now();
+      if (!tx || tx.status !== WagerTransactionStatus.PendingReference) return undefined;
+      if (tx.nextAttemptAt && tx.nextAttemptAt.getTime() > now.getTime()) return undefined;
+
       const versionBefore = wallet.version;
       const entry = await this.settle(scope, wallet, tx, now);
 

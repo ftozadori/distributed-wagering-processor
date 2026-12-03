@@ -1,14 +1,13 @@
 import type { FailureCode } from '../../domain/failure-code';
 import type { MoneyProps } from '../../domain/money';
 
-/** Porta de LEITURA (consultas da API). Separada da escrita: não trava nada. */
 export interface WalletQueries {
   findWallet(walletId: string): Promise<WalletView | undefined>;
   listLedger(walletId: string, afterSeq: string | undefined, limit: number): Promise<LedgerPage>;
   findTransaction(transactionId: string): Promise<TransactionView | undefined>;
   findTransactionByExternalId(providerId: string, externalTransactionId: string): Promise<TransactionView | undefined>;
-  /** Saldo gravado + totais do ledger lidos no MESMO instante (uma única consulta). */
   reconciliationSnapshot(walletId: string): Promise<ReconciliationSnapshot | undefined>;
+  findDuePendingReferences(now: Date, limit: number): Promise<string[]>;
 }
 
 export interface WalletView {
@@ -31,7 +30,6 @@ export interface LedgerEntryView {
 
 export interface LedgerPage {
   items: LedgerEntryView[];
-  /** seq do último item, se houver mais páginas */
   lastSeq?: string;
   hasMore: boolean;
 }
