@@ -31,11 +31,26 @@ export class InsufficientBalanceError extends DomainError {
   }
 }
 
-//Precaução de bug (500)
 export class InvalidLedgerEntryError extends DomainError {
   readonly code = 'INVALID_LEDGER_ENTRY';
 
   constructor(reason: string) {
     super(`Lançamento de ledger inválido: ${reason}`);
+  }
+}
+
+export class InvalidWagerTransactionError extends DomainError {
+  readonly code = 'INVALID_WAGER_TRANSACTION';
+
+  constructor(reason: string) {
+    super(`Transação de aposta inválida: ${reason}`);
+  }
+}
+
+export class InvalidTransactionStateError extends DomainError {
+  readonly code = 'INVALID_TRANSACTION_STATE';
+
+  constructor(transactionId: string, from: string, to: string) {
+    super(`Transição inválida na transação ${transactionId}: ${from} → ${to}`);
   }
 }
