@@ -15,7 +15,9 @@ import { HealthController } from './infrastructure/http/health.controller';
 import { HttpErrorFilter } from './infrastructure/http/http-error.filter';
 import { WageringController } from './infrastructure/http/wagering.controller';
 import { WalletsController } from './infrastructure/http/wallets.controller';
+import { BackgroundWorkers } from './infrastructure/background-workers';
 import { createSqsClient } from './infrastructure/messaging/sqs-client';
+import { WagerQueueConsumer } from './infrastructure/messaging/wager-queue-consumer';
 import mikroOrmConfig from './infrastructure/persistence/mikro-orm.config';
 import { PostgresWalletQueries } from './infrastructure/persistence/postgres-wallet-queries';
 import { PostgresWalletStore } from './infrastructure/persistence/postgres-wallet-store';
@@ -23,6 +25,7 @@ import { SQS_CLIENT, WALLET_QUERIES, WALLET_STORE } from './infrastructure/token
 
 export interface AppModuleOptions {
   orm?: MikroORM;
+  backgroundWorkers?: boolean;
 }
 
 @Module({})
@@ -55,6 +58,27 @@ export class AppModule implements NestModule, OnApplicationShutdown {
           useFactory: (q: WalletQueries) =>
             new ReconcileWallet(q, (report) => reconcileLogger.warn({ msg: 'reconciliation_divergence', ...report })),
           inject: [WALLET_QUERIES],
+        },
+        {
+          provide: WagerQueueConsumer,
+          useFactory: (sqs: SQSClient, processWager: ProcessWagerTransaction) =>
+            new WagerQueueConsumer(sqs, processWager, {
+              queueUrl: config.queues.wager,
+              dlqUrl: config.queues.wagerDlq,
+              consumerName: config.consumer.name,
+              batchSize: config.consumer.batchSize,
+              waitTimeSeconds: config.consumer.waitTimeSeconds,
+              maxAttempts: config.consumer.maxAttempts,
+              baseBackoffSeconds: config.consumer.baseBackoffSeconds,
+              maxBackoffSeconds: config.consumer.maxBackoffSeconds,
+            }),
+          inject: [SQS_CLIENT, ProcessWagerTransaction],
+        },
+        {
+          provide: BackgroundWorkers,
+          useFactory: (consumer: WagerQueueConsumer) =>
+            new BackgroundWorkers([consumer], options.backgroundWorkers ?? config.runBackgroundWorkers),
+          inject: [WagerQueueConsumer],
         },
         { provide: PROVIDER_IDENTITY, useClass: NoopProviderIdentity },
         { provide: APP_GUARD, useClass: ProviderAuthGuard },

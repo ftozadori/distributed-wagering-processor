@@ -13,7 +13,7 @@ let base: string;
 
 beforeAll(async () => {
   orm = await createTestOrm();
-  app = await NestFactory.create(AppModule.forRoot({ orm }), { logger: false });
+  app = await NestFactory.create(AppModule.forRoot({ orm, backgroundWorkers: false }), { logger: false });
   await app.listen(0);
   base = await app.getUrl();
 });
@@ -146,7 +146,7 @@ describe('API HTTP', () => {
       cursor = page.body.nextCursor;
     } while (cursor);
 
-    expect(seen).toEqual([1, 2, 3, 4, 5]); // abertura + 4 apostas, em ordem, sem repetir
+    expect(seen).toEqual([1, 2, 3, 4, 5]);
     expect((await call('GET', `/wallets/${wallet.id}/ledger?cursor=lixo`)).status).toBe(400);
     expect((await call('GET', `/wallets/${wallet.id}/ledger?limit=0`)).status).toBe(400);
   });

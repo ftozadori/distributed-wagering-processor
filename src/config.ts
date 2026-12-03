@@ -7,6 +7,15 @@ export const config = {
     accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? 'test',
     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? 'test',
   },
+  runBackgroundWorkers: process.env.RUN_BACKGROUND_WORKERS !== 'false',
+  consumer: {
+    name: 'wager-transactions-consumer',
+    batchSize: 10,
+    waitTimeSeconds: 10,
+    maxAttempts: Number(process.env.SQS_MAX_ATTEMPTS ?? 5),
+    baseBackoffSeconds: 2,
+    maxBackoffSeconds: 300,
+  },
   queues: {
     wager: process.env.SQS_WAGER_QUEUE_URL ?? 'http://localhost:4566/000000000000/wager-transactions.fifo',
     wagerDlq: process.env.SQS_WAGER_DLQ_URL ?? 'http://localhost:4566/000000000000/wager-transactions-dlq.fifo',
