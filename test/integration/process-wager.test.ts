@@ -32,7 +32,6 @@ async function openWallet(amount = '100.00') {
   return app.createWallet.execute({ playerId: newPlayerId(), initialBalance: brl(amount) }, ctx);
 }
 
-/** Invariante do desafio, conferida ao final de cada cenário. */
 async function expectConsistent(walletId: string) {
   const snap = await ledgerSnapshot(orm, walletId);
   expect(snap.stored).toBe(snap.fromLedger);
@@ -76,7 +75,7 @@ describe('BET / WIN / LOSS', () => {
 
     expect(result).toMatchObject({ status: 'PROCESSED', balance: brl('75.00'), idempotentReplay: false });
     expect(await expectConsistent(wallet.id)).toMatchObject({ stored: '75.00', version: 2, entries: 2 });
-    expect(await outboxCountFor(result.transactionId)).toBe(2); // Processed + WalletBalanceChanged
+    expect(await outboxCountFor(result.transactionId)).toBe(2);
   });
 
   test('BET sem saldo → REJECTED INSUFFICIENT_BALANCE, sem ledger, mas registrada', async () => {
