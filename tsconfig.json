@@ -14,5 +14,5 @@
     "noEmit": true,
     "types": ["bun"]
   },
-  "include": ["src", "test", "migrations"]
+  "include": ["src", "test", "migrations", "scripts"]
 }

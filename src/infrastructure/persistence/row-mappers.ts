@@ -14,8 +14,8 @@ export interface WalletRow {
   currency: string;
   balance: string;
   version: number;
-  created_at: Date;
-  updated_at: Date;
+  created_at: DbTimestamp;
+  updated_at: DbTimestamp;
 }
 
 export interface WagerTransactionRow {
@@ -37,9 +37,9 @@ export interface WagerTransactionRow {
   failure_code: string | null;
   balance_after: string | null;
   attempts: number;
-  next_attempt_at: Date | null;
-  created_at: Date;
-  processed_at: Date | null;
+  next_attempt_at: DbTimestamp | null;
+  created_at: DbTimestamp;
+  processed_at: DbTimestamp | null;
 }
 
 export interface LedgerEntryRow {
@@ -53,10 +53,14 @@ export interface LedgerEntryRow {
   balance_before: string;
   balance_after: string;
   wallet_version: number;
-  created_at: Date;
+  created_at: DbTimestamp;
 }
 
 const money = (amount: string, currency: string) => Money.from({ amount, currency });
+
+export type DbTimestamp = Date | string;
+export const toDate = (value: DbTimestamp): Date => (value instanceof Date ? value : new Date(value));
+const toOptionalDate = (value: DbTimestamp | null): Date | undefined => (value === null ? undefined : toDate(value));
 
 export function toWallet(row: WalletRow): Wallet {
   return Wallet.rehydrate({
@@ -65,8 +69,8 @@ export function toWallet(row: WalletRow): Wallet {
     currency: row.currency,
     balance: money(row.balance, row.currency),
     version: row.version,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: toDate(row.created_at),
+    updatedAt: toDate(row.updated_at),
   });
 }
 
@@ -84,14 +88,14 @@ export function toWagerTransaction(row: WagerTransactionRow): WagerTransaction {
     kind: row.kind as WagerTransactionKind,
     money: money(row.amount, row.currency),
     referenceExternalTransactionId: row.reference_external_transaction_id ?? undefined,
-    createdAt: row.created_at,
+    createdAt: toDate(row.created_at),
     status: row.status as WagerTransactionStatus,
     referenceTransactionId: row.reference_transaction_id ?? undefined,
     failureCode: (row.failure_code ?? undefined) as FailureCode | undefined,
-    processedAt: row.processed_at ?? undefined,
+    processedAt: toOptionalDate(row.processed_at),
     balanceAfter: row.balance_after === null ? undefined : money(row.balance_after, row.currency),
     attempts: row.attempts,
-    nextAttemptAt: row.next_attempt_at ?? undefined,
+    nextAttemptAt: toOptionalDate(row.next_attempt_at),
   });
 }
 
@@ -105,6 +109,6 @@ export function toLedgerEntry(row: LedgerEntryRow): WalletLedgerEntry {
     balanceBefore: money(row.balance_before, row.currency),
     balanceAfter: money(row.balance_after, row.currency),
     walletVersion: row.wallet_version,
-    createdAt: row.created_at,
+    createdAt: toDate(row.created_at),
   });
 }

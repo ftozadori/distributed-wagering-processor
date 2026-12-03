@@ -41,3 +41,10 @@ export class InvalidInputError extends DomainError {
     super(`Entrada inválida: ${reason}`);
   }
 }
+
+export class TransactionNotFoundError extends DomainError {
+  readonly code = 'TRANSACTION_NOT_FOUND';
+  constructor(reference: string) {
+    super(`Transação ${reference} não encontrada`);
+  }
+}
