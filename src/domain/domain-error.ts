@@ -54,3 +54,11 @@ export class InvalidTransactionStateError extends DomainError {
     super(`Transição inválida na transação ${transactionId}: ${from} → ${to}`);
   }
 }
+
+export class InvariantViolationError extends DomainError {
+  readonly code = 'INVARIANT_VIOLATION';
+
+  constructor(reason: string) {
+    super(`Invariante violada: ${reason}`);
+  }
+}
