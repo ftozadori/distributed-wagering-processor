@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Typecheck + testes unitários
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Instalar dependências
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Testes unitários
+        run: bun run test:unit
+
+  integration:
+    name: Integração, concorrência e e2e (PostgreSQL + LocalStack reais)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: quality
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wallet
+          POSTGRES_PASSWORD: wallet
+          POSTGRES_DB: wallet
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wallet -d wallet"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+
+      localstack:
+        image: localstack/localstack:3.8
+        env:
+          SERVICES: sqs
+          AWS_DEFAULT_REGION: us-east-1
+        ports:
+          - 4566:4566
+        options: >-
+          --health-cmd "curl -sf localhost:4566/_localstack/health"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 40
+
+    env:
+      DATABASE_URL: postgresql://wallet:wallet@localhost:5432/wallet
+      TEST_DATABASE_URL: postgresql://wallet:wallet@localhost:5432/wallet_test
+      AWS_REGION: us-east-1
+      AWS_ENDPOINT: http://localhost:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Instalar dependências
+        run: bun install --frozen-lockfile
+
+      - name: Criar filas SQS (com retry enquanto o LocalStack termina de subir)
+        run: |
+          for i in $(seq 1 20); do
+            bun run sqs:create-queues && exit 0
+            sleep 3
+          done
+          exit 1
+
+      - name: Aplicar migrations (prova que sobem do zero)
+        run: bun run migration:up
+
+      - name: Reverter e reaplicar migrations (prova que são reversíveis)
+        run: bun run migration:down && bun run migration:up
+
+      - name: Testes de integração
+        run: bun run test:integration
+
+      - name: Testes de concorrência (inclui 3 processos e SIGKILL)
+        run: bun run test:concurrency
+
+      - name: Testes e2e da API HTTP
+        run: bun run test:e2e
